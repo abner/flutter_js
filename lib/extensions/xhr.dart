@@ -238,6 +238,7 @@ class XhrPendingCall {
 }
 
 const XHR_PENDING_CALLS_KEY = "xhrPendingCalls";
+const XHR_TIMER_KEY = "xhrTimer";
 
 http.Client? httpClient;
 
@@ -259,9 +260,15 @@ extension JavascriptRuntimeXhrExtension on JavascriptRuntime {
     httpClient = httpClient ?? http.Client();
     dartContext[XHR_PENDING_CALLS_KEY] = [];
 
-    Timer.periodic(Duration(milliseconds: 40), (timer) {
+    // sends the pending calls; runs only while calls are pending (it stops
+    // itself once none is left), so a runtime with nothing to send, e.g. a
+    // disposed one, keeps no timer alive
+    void sendPendingCalls(Timer timer) {
       // exits if there is no pending call to remote
-      if (!hasPendingXhrCalls()) return;
+      if (!hasPendingXhrCalls()) {
+        timer.cancel();
+        return;
+      }
 
       // collect the pending calls into a local variable making copies
       List<dynamic> pendingCalls = List<dynamic>.from(getPendingXhrCalls()!);
@@ -342,7 +349,7 @@ extension JavascriptRuntimeXhrExtension on JavascriptRuntime {
           "globalThis.xhrRequests[${pendingCall.idRequest}].callback($responseInfo, `$responseText`, $error);",
         );
       });
-    });
+    }
 
     final evalXhrSendNative = this.evaluate("""
     var xhrRequests = {};
@@ -399,6 +406,11 @@ extension JavascriptRuntimeXhrExtension on JavascriptRuntime {
             body: body,
           ),
         );
+        final Timer? timer = dartContext[XHR_TIMER_KEY];
+        if (timer == null || !timer.isActive) {
+          dartContext[XHR_TIMER_KEY] =
+              Timer.periodic(Duration(milliseconds: 40), sendPendingCalls);
+        }
       } on Error catch (e) {
         if (_XHR_DEBUG) print('ERROR calling sendNative on Dart: >>>> $e');
       } on Exception catch (e) {
