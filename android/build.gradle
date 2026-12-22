@@ -34,15 +34,14 @@ android {
         jvmTarget = JavaVersion.VERSION_1_8.toString()
     }
 
-    // //quickjs C build disabled for now - crashing with SEGV_MAPERR on ARM based devices
-    // externalNativeBuild {
-    //   // Encapsulates your CMake build configurations.
-    //   cmake {
-    //       // Provides a relative path to your CMake build script.
-    //       path "CMakeLists.txt"
-    //   }
-    // }
+    ndkVersion "28.2.13676358"
 
+    externalNativeBuild {
+        cmake {
+            path "CMakeLists.txt"
+            version "3.22.1"
+        }
+    }
 
     sourceSets {
         main.java.srcDirs += 'src/main/kotlin'
@@ -67,7 +66,5 @@ dependencies {
     // implementation 'com.github.p7s1digital.oasis-jsbridge-android:oasis-jsbridge-quickjs:0.12.0'
     // compile group: 'org.nanohttpd', name: 'nanohttpd', version: '2.3.0'
 
-    // for serve library from jitpack repository
-    implementation "com.github.fast-development.android-js-runtimes:fastdev-jsruntimes-quickjs:0.3.6"
     // implementation "com.github.fast-development.android-js-runtimes:fastdev-jsruntimes-jsc:0.1.3"
 }
