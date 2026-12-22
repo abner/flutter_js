@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 [--old <dir>] [--sdk <sdk.js>] [module.js ...]" >&2
+  echo "usage: $0 [--old <libfastdev_quickjs_runtime.so>] [--sdk <sdk.js>] [module.js ...]" >&2
   exit 2
 }
 
@@ -25,8 +25,10 @@ while [ $# -gt 0 ]; do
 done
 
 : "${ANDROID_HOME:?set ANDROID_HOME to the Android SDK}"
-NDK="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}"
-CMAKE_BIN="$ANDROID_HOME/cmake/3.22.1/bin"
+GRADLE="$ROOT/android/build.gradle"
+NDK="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/$(sed -n 's/.*ndkVersion "\(.*\)".*/\1/p' "$GRADLE")}"
+CMAKE_BIN="$ANDROID_HOME/cmake/$(sed -n '/cmake {/,/}/s/.*version "\(.*\)".*/\1/p' "$GRADLE")/bin"
+MIN_SDK="$(sed -n 's/.*minSdkVersion \([0-9]*\).*/\1/p' "$GRADLE")"
 BIN="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin | head -n 1)"
 ADB="$ANDROID_HOME/platform-tools/adb"
 PYTHON="$(command -v python3 || command -v python)"
@@ -35,24 +37,20 @@ DEVICE_DIR=/data/local/tmp/quickjs_check
 # Git Bash on Windows rewrites arguments that look like POSIX paths, device paths included.
 export MSYS_NO_PATHCONV=1
 
-rm -rf "$OUT"
+rm -rf "$OUT/new" "$OUT/old" "$OUT/js"
 mkdir -p "$OUT/new" "$OUT/js"
 
 "$CMAKE_BIN/cmake" -S "$ROOT/android" -B "$OUT/cmake" -G Ninja -DCMAKE_MAKE_PROGRAM="$CMAKE_BIN/ninja" \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-  -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-21 -DCMAKE_BUILD_TYPE=Release > "$OUT/cmake.log"
+  -DANDROID_ABI=x86_64 -DANDROID_PLATFORM="android-$MIN_SDK" -DCMAKE_BUILD_TYPE=Release > "$OUT/cmake.log"
 "$CMAKE_BIN/cmake" --build "$OUT/cmake" >> "$OUT/cmake.log"
 "$BIN/llvm-strip" -o "$OUT/new/libfastdev_quickjs_runtime.so" "$OUT/cmake/libfastdev_quickjs_runtime.so"
 
-build_harness() {
-  "$BIN/clang" --target=x86_64-linux-android21 -O1 -w -o "$1/harness" "$HERE/harness.c" -I"$2" -L"$1" -lfastdev_quickjs_runtime
-}
-build_harness "$OUT/new" "$ROOT/android/src/main/c/quickjs"
+"$BIN/clang" --target="x86_64-linux-android$MIN_SDK" -O1 -o "$OUT/harness" "$HERE/harness.c" -L"$OUT/new" -lfastdev_quickjs_runtime
 ENGINES=(new)
 if [ -n "$OLD" ]; then
   mkdir -p "$OUT/old"
-  cp "$OLD/libfastdev_quickjs_runtime.so" "$OUT/old/"
-  build_harness "$OUT/old" "$OLD"
+  cp "$OLD" "$OUT/old/libfastdev_quickjs_runtime.so"
   ENGINES=(old new)
 fi
 
@@ -69,31 +67,21 @@ echo "FFI symbols: $(comm -12 "$OUT/ffi-symbols.txt" "$OUT/exported-symbols.txt"
 "$PYTHON" "$HERE/gen_corpus.py" "$OUT/js/corpus.txt"
 cp "$HERE/nested_await.js" "$OUT/js/"
 STUBS='var console={log(){},info(){},warn(){},error(){},debug(){}};var setTimeout=function(f){Promise.resolve().then(f);return 0};var clearTimeout=function(){};var setInterval=function(){return 0};var clearInterval=function(){};'
-MODULE_FILES=()
+ARGS="--corpus js/corpus.txt --script js/nested_await.js"
 for m in ${MODULES[@]+"${MODULES[@]}"}; do
   name="$(printf '%s' "$m" | tr '\\' '/' | awk -F/ '{ s = $NF; for (i = NF - 1; i > NF - 4 && i > 0; i--) s = $i "_" s; print s }')"
   cp "$m" "$OUT/js/$name"
-  MODULE_FILES+=("$name")
+  ARGS="$ARGS --compile js/$name"
   if [ -n "$SDK" ]; then
     { echo "$STUBS"; cat "$SDK"; echo; cat "$m"; echo; echo 'var result = "loaded";'; } > "$OUT/js/load-$name"
+    ARGS="$ARGS --script js/load-$name"
   fi
 done
 
-"$ADB" shell rm -rf "$DEVICE_DIR"
-"$ADB" shell mkdir -p "$DEVICE_DIR"
-for e in "${ENGINES[@]}"; do
-  "$ADB" push "$OUT/$e" "$DEVICE_DIR/" > /dev/null
-done
-"$ADB" push "$OUT/js" "$DEVICE_DIR/" > /dev/null
+"$ADB" shell "rm -rf $DEVICE_DIR && mkdir -p $DEVICE_DIR"
+"$ADB" push -q "$OUT/harness" "$OUT/js" "${ENGINES[@]/#/$OUT/}" "$DEVICE_DIR/"
 
 for e in "${ENGINES[@]}"; do
   echo "== $e engine"
-  ARGS="--corpus js/corpus.txt --script js/nested_await.js"
-  for name in ${MODULE_FILES[@]+"${MODULE_FILES[@]}"}; do
-    ARGS="$ARGS --compile js/$name"
-    if [ -n "$SDK" ]; then
-      ARGS="$ARGS --script js/load-$name"
-    fi
-  done
-  "$ADB" shell "cd $DEVICE_DIR && chmod 755 $e/harness && LD_LIBRARY_PATH=$e ./$e/harness $ARGS"
+  "$ADB" shell "cd $DEVICE_DIR && chmod 755 harness && LD_LIBRARY_PATH=$e ./harness $ARGS"
 done

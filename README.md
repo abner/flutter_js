@@ -12,7 +12,7 @@ On IOS this library relies on the native JavascriptCore provided by iOS SDK. In 
 
 To debug JS code on iOS you need to set `javascriptRuntime.setInspectable(true);` and pass sourceUrl to `evaluate` (example: sourceUrl: 'script.js').
 
-On Android you could use JavascriptCore as well You just need add an Android dependency `implementation "com.github.fast-development.android-js-runtimes:fastdev-jsruntimes-jsc:0.3.4"` and pass `forceJavascriptCoreOnAndroid: true` to the function `getJavascriptRuntime`. 
+On Android you could use JavascriptCore as well You just need add the JitPack repository (`maven { url 'https://jitpack.io' }`) and an Android dependency `implementation "com.github.fast-development.android-js-runtimes:fastdev-jsruntimes-jsc:0.3.4"`, and pass `forceJavascriptCoreOnAndroid: true` to the function `getJavascriptRuntime`. 
 
 
 On MacOS the JavascriptCore, provided by the OSX is used. In Windows and Linux the engine used is the QuickJS. In the 0.4.0 version we borrowed the dart ffi source code from the flutter_qjs lib. `flutter_qjs` is a amazing package and they made a excelent work in build a good ffi bridge between Dart and JS, also doing the quickjs source code changes to allow it to run on WIndows. But, flutter_js take the approach to use JavascriptCore on IOS (mainly) to avoid refusals on the Apple Store, which state that `Apps may contain or run code that is not embedded in the binary (e.g. HTML5-based games, bots, etc.), as long as code distribution isn’t the main purpose of the app`. It also says `your app must use WebKit and JavaScript Core to run third-party software and should not attempt to extend or expose native platform APIs to third-party software;` Reference: https://developer.apple.com/app-store/review/guidelines/ [ Session  4.7]. So, we avoid to use quickjs in IOS apps, so flutter_js provides an abstraction called JavascriptRuntime which runs using JavascriptCore on Apple devices and Desktop and QuickJS in Android, Windows and Linux.
@@ -308,9 +308,9 @@ We just separated the code to allow build it and in this repository we have only
 
 ## QuickJs Android shared libraries
 
-The library wrapper, both QuickJS and JavascriptCore, are also compiled in a separated repository: https://github.com/fast-development/android-js-runtimes
+The plugin builds QuickJS (`android/src/main/c/quickjs`, version in its `VERSION` file) and its C bridge from source with CMake, so an application build needs the NDK and CMake versions that `android/build.gradle` pins. `tool/quickjs_check` checks the library on an emulator.
 
-With the library being compiled and published to jitpack, applications using the wrappers, through flutter_js does not need to compile the shared library using Android NDK.
+The JavascriptCore wrapper is compiled in a separated repository and published to jitpack: https://github.com/fast-development/android-js-runtimes
 
 
 ## Unit Testing javascript evaluation
