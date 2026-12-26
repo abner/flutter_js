@@ -1,0 +1,7 @@
+EXPORTS
+  JS_SetMemoryLimit
+  JS_SetInterruptHandler
+  JS_UpdateStackTop
+  JS_SetHostPromiseRejectionTracker
+  JS_SetModuleLoaderFunc
+  jsSetMemoryLimit=JS_SetMemoryLimit

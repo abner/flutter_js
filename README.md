@@ -300,11 +300,43 @@ To enable http calls, add this to your files:
 ```
 
 
+## QuickJS runtime controls
+
+Use `QuickJsRuntime2` directly when you need a runtime without the default bridge or browser helpers. The existing `getJavascriptRuntime()` defaults are unchanged.
+
+```dart
+import 'package:flutter_js/flutter_js.dart';
+
+int calculate() {
+  if (!QuickJsRuntime2.supportsRuntimeControls) {
+    throw UnsupportedError('This QuickJS bridge lacks execution controls');
+  }
+  final js = QuickJsRuntime2(
+    stackSize: 512 * 1024,
+    memoryLimit: 64 * 1024 * 1024,
+    executionTimeout: const Duration(seconds: 1),
+    enableDefaultBindings: false,
+    enableModuleLoader: false,
+    enablePromiseRejectionTracker: false,
+  );
+  try {
+    return js.evaluate('6 * 7').rawResult as int;
+  } finally {
+    js.dispose();
+  }
+}
+```
+
+- `executionTimeout` is a cumulative budget for synchronous execution in one engine. Evaluation, function calls and pending jobs share it. Idle time between calls is excluded. Exhaustion throws `TimeoutException`. Use a fresh engine for a new budget.
+- `memoryLimit` limits QuickJS heap allocations in bytes. It applies after context creation and before the first evaluation. The engine counts existing allocations toward the limit.
+- Setting `enableDefaultBindings` to false omits `sendMessage`, `console`, `setTimeout` and port notifications. Use `executePendingJobOnce()` to run one queued job. It returns false for an empty queue. Use `executePendingJobOnce(includeErrorDetails: false)` to discard a thrown value without inspecting its properties and receive a generic `JSError`. Use `handlePromise()` to await a returned Promise.
+- Setting `enableModuleLoader` or `enablePromiseRejectionTracker` to false disables the corresponding native callback. These controls require a compatible bridge. A missing native hook causes an error instead of silently dropping the requested limit.
+
+QuickJS runs in the application process. Interrupts are cooperative and cannot preempt a blocking Dart callback. The heap limit does not cover Dart allocations, including conversion of large JavaScript objects. Bound the data you exchange with scripts and expose only the callbacks you intend to support.
+
 ## Windows and Linux
 
-The C wrapper library is hosted on this github repository: https://github.com/abner/quickjs-c-bridge 
-
-We just separated the code to allow build it and in this repository we have only the released shared library, so each application using the flutter_js does not need to keep recompiling it all the time
+Linux ships a prebuilt [QuickJS bridge](https://github.com/abner/quickjs-c-bridge). On Windows, CMake builds the engine and wrappers into one `quickjs_c_bridge.dll` and Flutter bundles it with the app. The first configure downloads a pinned source archive and verifies its SHA-256. For an offline build, set `FETCHCONTENT_SOURCE_DIR_QUICKJS_BRIDGE` to an extracted copy of the revision pinned in [the build file](windows/quickjs/CMakeLists.txt).
 
 ## QuickJs Android shared libraries
 
@@ -317,14 +349,22 @@ With the library being compiled and published to jitpack, applications using the
 
 We can unit test evaluation of expressions on flutter_js using the desktop platforms (windows, linux and macos).
 
-For `Windows` and `Linux` you need to build your app Desktop executable first: `flutter build -d windows` or `flutter build -d linux`.
+To run the package tests on Windows x64 from a PowerShell session with Visual Studio C++ tools and CMake, build the bridge from the package root and put the output directory on `PATH`.
 
-On Windows, after build your application for the first time, at least, add the path `build\windows\runner\Debug` (the absolute path) to your environment path.
+```powershell
+cmake -S windows/quickjs -B build/quickjs -A x64
+cmake --build build/quickjs --config Release
+$bridge = (Resolve-Path build/quickjs/Release).Path
+$env:PATH = "$bridge;$env:PATH"
+$env:LIBQUICKJSC_TEST_PATH = Join-Path $bridge quickjs_c_bridge.dll
+flutter test
+```
 
-In powershell, just run `$env:path += ";${pwd}\build\windows\runner\Debug"`. Now you can run the test in the command line session where you added the `\build\windows\runner\Debug` into the path.
+Windows resolves the DLL by name. Setting `LIBQUICKJSC_TEST_PATH` also makes the control tests require the full set of hooks. On Linux, point it to the shared library directly.
 
-For `Linux` you need to exports an environment variable called `LIBQUICKJSC_TEST_PATH` pointing to `build/linux/debug/bundle/lib/libquickjs_c_bridge_plugin.so`. eg: `export LIBQUICKJSC_TEST_PATH="$PWD/build/linux/debug/bundle/lib/libquickjs_c_bridge_plugin.so"`
-
+```sh
+LIBQUICKJSC_TEST_PATH="$PWD/linux/shared/libquickjs_c_bridge_plugin.so" flutter test
+```
 
 To run the test integrated Visual Studio Code, you will need to setup a launcher to the `.vscode/launch.json` file,
 so you can fill-in the build folder into the `PATH` on Windows and the `LIBQUICKJSC_TEST_PATH` for linux:

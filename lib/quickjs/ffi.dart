@@ -5,10 +5,13 @@
  * @LastEditors: ekibun
  * @LastEditTime: 2020-12-02 11:14:35
  */
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:ffi/ffi.dart';
+
+part 'runtime_controls.dart';
 
 extension ListFirstWhere<T> on Iterable<T> {
   T? firstWhereOrNull(bool Function(T) test) {
@@ -174,8 +177,10 @@ final Pointer<JSRuntime> Function(
 class _RuntimeOpaque {
   final _JSChannel _channel;
   List<JSRef> _ref = [];
-  final ReceivePort _port;
+  final ReceivePort? _port;
   int? _dartObjectClassId;
+  _ExecutionBudget? _budget;
+  final pendingPromises = <Completer<dynamic>>{};
   _RuntimeOpaque(this._channel, this._port);
 
   int? get dartObjectClassId => _dartObjectClassId;
@@ -205,9 +210,10 @@ Pointer<JSValue> channelDispacher(
 Pointer<JSRuntime> jsNewRuntime(
   _JSChannel callback,
   int timeout,
-  ReceivePort port,
+  ReceivePort? port,
 ) {
   final rt = _jsNewRuntime(Pointer.fromFunction(channelDispacher), timeout);
+  if (rt == nullptr) throw StateError('Could not create QuickJS runtime');
   runtimeOpaques[rt] = _RuntimeOpaque(callback, port);
   return rt;
 }
@@ -225,18 +231,14 @@ final void Function(
             )>>('jsSetMaxStackSize')
     .asFunction();
 
-/// DLLEXPORT void jsSetMemoryLimit(JSRuntime *rt, size_t limit);
-final void Function(
-  Pointer<JSRuntime>,
-  int,
-) jsSetMemoryLimit = _qjsLib
-    .lookup<
-        NativeFunction<
-            Void Function(
-              Pointer<JSRuntime>,
-              IntPtr,
-            )>>('jsSetMemoryLimit')
-    .asFunction();
+// The Linux and Android bridges export the engine function directly.
+final jsSetMemoryLimit = _qjsLib.lookupFunction<
+    Void Function(Pointer<JSRuntime>, Size),
+    void Function(Pointer<JSRuntime>, int)>(
+  _qjsLib.providesSymbol('JS_SetMemoryLimit')
+      ? 'JS_SetMemoryLimit'
+      : 'jsSetMemoryLimit',
+);
 
 /// void jsFreeRuntime(JSRuntime *rt)
 final void Function(
@@ -249,12 +251,15 @@ final void Function(
             )>>('jsFreeRuntime')
     .asFunction();
 
-void jsFreeRuntime(
-  Pointer<JSRuntime> rt,
-) {
+void jsFreeRuntime(Pointer<JSRuntime> rt, {Pointer<JSContext>? context}) {
   final referenceleak = <String>[];
   final opaque = runtimeOpaques[rt];
   if (opaque != null) {
+    for (final promise in opaque.pendingPromises) {
+      if (!promise.isCompleted) {
+        promise.completeError(StateError('QuickJS runtime closed'));
+      }
+    }
     while (opaque._ref.isNotEmpty) {
       final ref = opaque._ref.first;
       ref.destroy();
@@ -269,7 +274,9 @@ void jsFreeRuntime(
       ref.destroy();
     }
   }
+  if (context != null) jsFreeContext(context);
   _jsFreeRuntime(rt);
+  runtimeOpaques.remove(rt);
   if (referenceleak.length > 0) {
     throw ('reference leak:\n    ADDR\tREF\tTYPE\tPROP\n' +
         referenceleak.join('\n'));
@@ -367,7 +374,7 @@ Pointer<JSValue> jsEval(
   );
   malloc.free(utf8input);
   malloc.free(utf8filename);
-  runtimeOpaques[jsGetRuntime(ctx)]?._port.sendPort.send(#eval);
+  runtimeOpaques[jsGetRuntime(ctx)]?._port?.sendPort.send(#eval);
   return val;
 }
 
@@ -951,7 +958,7 @@ Pointer<JSValue> jsCall(
   final jsRet = _jsCall(ctx, funcObj, _thisObj, argv.length, jsArgs);
   jsFreeValue(ctx, func1);
   malloc.free(jsArgs);
-  runtimeOpaques[jsGetRuntime(ctx)]?._port.sendPort.send(#call);
+  runtimeOpaques[jsGetRuntime(ctx)]?._port?.sendPort.send(#call);
   return jsRet;
 }
 

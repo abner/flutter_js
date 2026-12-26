@@ -7,7 +7,7 @@ const REGISTER_PROMISE_FUNCTION = 'FLUTTER_NATIVEJS_REGISTER_PROMISE';
 
 extension HandlePromises on JavascriptRuntime {
   enableHandlePromises() {
-    final fnRegisterPromise = evaluate(""" 
+    final fnRegisterPromise = evaluate("""
      var FLUTTER_NATIVEJS_PENDING_PROMISES = {};
       var FLUTTER_NATIVEJS_PENDING_PROMISES_COUNT = -1;
 
@@ -93,43 +93,35 @@ extension HandlePromises on JavascriptRuntime {
   Future<JsEvalResult> handlePromise(JsEvalResult value,
       {Duration? timeout}) async {
     final completer = Completer<JsEvalResult>();
-
-    if (timeout != null) {
-      return _doHandlePromise(value, completer).timeout(timeout);
-    } else {
-      return _doHandlePromise(value, completer);
+    final result = value.rawResult;
+    if (result is Future) {
+      // Keep polling errors on the same Future as the JS result. A detached
+      // pump would leave the caller waiting forever after an interrupt.
+      final pump = Timer.periodic(const Duration(milliseconds: 20), (_) {
+        if (completer.isCompleted) return;
+        try {
+          executePendingJob();
+        } catch (error, stack) {
+          completer.completeError(error, stack);
+        }
+      });
+      final pending = Future.any<JsEvalResult>([
+        result.then<JsEvalResult>((res) => JsEvalResult("$res", result)),
+        completer.future,
+      ]);
+      try {
+        return await (timeout == null ? pending : pending.timeout(timeout));
+      } finally {
+        pump.cancel();
+      }
     }
+
+    final promise = _doHandlePromise(value, completer);
+    return timeout == null ? promise : promise.timeout(timeout);
   }
 
   Future<JsEvalResult> _doHandlePromise(
       JsEvalResult value, Completer completer) async {
-    if (value.stringResult.contains('Instance of \'Future')) {
-      var completed = false;
-      Function? fnEvaluatePromise;
-      fnEvaluatePromise = () async {
-        this.executePendingJob();
-        if (!completed) {
-          await Future.delayed(
-              Duration(milliseconds: 20), () => fnEvaluatePromise!.call());
-        } else {
-          if (JavascriptRuntime.debugEnabled) {
-            print('Promise completed');
-          }
-        }
-      };
-      Future.delayed(
-          Duration(milliseconds: 20), () => fnEvaluatePromise!.call());
-
-      // Future.delayed(Duration(seconds: 1), () {
-      //   this.executePendingJob();
-      // });
-      return await (value.rawResult as Future<dynamic>).then((dynamic res) {
-        final resEval = JsEvalResult("$res", value.rawResult);
-        completer.complete(resEval);
-        completed = true;
-        return resEval;
-      });
-    }
     if (value.stringResult != '[object Promise]') return Future.value(value);
 
     final fnRegisterPromiseFunction = evaluate(REGISTER_PROMISE_FUNCTION);

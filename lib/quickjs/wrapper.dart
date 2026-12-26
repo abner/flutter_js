@@ -80,10 +80,19 @@ Pointer<JSValue> _dartToJs(Pointer<JSContext> ctx, dynamic val,
     final refRej = _DartObject(ctx, rej);
     res.free();
     rej.free();
+    void settle(_JSFunction callback, dynamic value) {
+      if (callback._ctx == null) return;
+      try {
+        callback.invoke([value]);
+      } on TimeoutException {
+        // The next job pump reports the exhausted budget to handlePromise.
+      }
+    }
+
     val.then((value) {
-      res.invoke([value]);
+      settle(res, value);
     }, onError: (e) {
-      rej.invoke([e]);
+      settle(rej, e);
     }).whenComplete(() {
       refRes.free();
       refRej.free();
@@ -188,16 +197,22 @@ dynamic _jsToDart(Pointer<JSContext> ctx, Pointer<JSValue> val,
             _jsToDart(ctx, jsPromiseThen, cache: cache);
         jsFreeValue(ctx, jsPromiseThen);
         final completer = Completer();
-        completer.future.catchError((e) {});
+        completer.future.ignore();
+        final pending = runtimeOpaques[rt]!.pendingPromises;
         final jsPromise = _JSObject(ctx, val);
         final jsRet = promiseThen._invoke([
           (v) {
             JSRef.dupRecursive(v);
             if (!completer.isCompleted) completer.complete(v);
+            pending.remove(completer);
           },
           (e) {
             JSRef.dupRecursive(e);
-            if (!completer.isCompleted) completer.completeError(e);
+            if (!completer.isCompleted) {
+              completer.completeError(
+                  e ?? JSError('Promise rejected without a reason'));
+            }
+            pending.remove(completer);
           },
         ], jsPromise);
         jsPromise.free();
@@ -205,6 +220,7 @@ dynamic _jsToDart(Pointer<JSContext> ctx, Pointer<JSValue> val,
         final isException = jsIsException(jsRet) != 0;
         jsFreeValue(ctx, jsRet);
         if (isException) throw _parseJSException(ctx);
+        if (!completer.isCompleted) pending.add(completer);
         return completer.future;
       } else if (jsIsArray(ctx, val) != 0) {
         final jslength = _jsGetPropertyValue(ctx, val, 'length');

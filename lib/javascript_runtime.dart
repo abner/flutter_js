@@ -119,6 +119,16 @@ abstract class JavascriptRuntime {
     });
   }
 
+  final _timers = <Timer>{};
+
+  /// Release callbacks before their native context is disposed.
+  static void cancelPendingTimers(JavascriptRuntime runtime) {
+    for (final timer in runtime._timers) {
+      timer.cancel();
+    }
+    runtime._timers.clear();
+  }
+
   void _setupSetTimeout() {
     evaluate("""
       var __NATIVE_FLUTTER_JS__setTimeoutCount = -1;
@@ -146,12 +156,21 @@ abstract class JavascriptRuntime {
         int duration = args['timeout'] ?? 0;
         String idx = args['timeoutIndex'];
 
-        Timer(Duration(milliseconds: duration), () {
-          evaluate("""
+        late final Timer timer;
+        timer = Timer(Duration(milliseconds: duration), () {
+          _timers.remove(timer);
+          try {
+            evaluate("""
             __NATIVE_FLUTTER_JS__setTimeoutCallbacks[$idx].call();
             delete __NATIVE_FLUTTER_JS__setTimeoutCallbacks[$idx];
           """);
+          } on TimeoutException {
+            // A timer has no synchronous caller. The exhausted runtime will
+            // report its timeout on the next call or Promise pump.
+            cancelPendingTimers(this);
+          }
         });
+        _timers.add(timer);
       } on Exception catch (e) {
         print('Exception no setTimeout: $e');
       } on Error catch (e) {

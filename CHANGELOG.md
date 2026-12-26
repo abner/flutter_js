@@ -1,3 +1,9 @@
+# Unreleased
+
+- Add opt-in QuickJS execution budgets, binding and native callback controls, and single-step Promise jobs.
+- Apply native memory limits and clean up runtime state, timers and pending Promise waits on close.
+- Build and bundle the Windows QuickJS bridge with the runtime control exports.
+
 # 0.8.7
 Fix performance issue in toUTF8 method
 

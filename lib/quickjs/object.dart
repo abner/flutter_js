@@ -142,7 +142,8 @@ class _JSObject extends JSRef {
   @override
   String toString() {
     if (_ctx == null || _val == null) return "JSObject(released)";
-    return jsToCString(_ctx!, _val!);
+    return jsWithExecutionBudget(
+        jsGetRuntime(_ctx!), () => jsToCString(_ctx!, _val!));
   }
 }
 
@@ -152,6 +153,13 @@ class _JSFunction extends _JSObject implements JSInvokable, _IsolateEncodable {
 
   @override
   invoke(List<dynamic> arguments, [dynamic thisVal]) {
+    final ctx = _ctx;
+    if (ctx == null) throw JSError("InternalError: JSValue released");
+    return jsWithExecutionBudget(
+        jsGetRuntime(ctx), () => _call(arguments, thisVal));
+  }
+
+  dynamic _call(List<dynamic> arguments, dynamic thisVal) {
     final jsRet = _invoke(arguments, thisVal);
     final ctx = _ctx!;
     bool isException = jsIsException(jsRet) != 0;

@@ -28,13 +28,32 @@ class QuickJsRuntime2 extends JavascriptRuntime {
   Pointer<JSRuntime>? _rt;
   Pointer<JSContext>? _ctx;
 
-  /// Max stack size for quickjs.
+  /// Maximum stack size in bytes.
   int stackSize;
 
-  /// Max stack size for quickjs.
+  /// Legacy timeout passed to the native bridge.
   final int? timeout;
 
-  /// Max memory for quickjs.
+  /// Cumulative synchronous execution time, excluding idle time between calls.
+  /// Evaluation, function calls and pending jobs throw [TimeoutException] when
+  /// the budget is exhausted. [close] releases the engine and its budget.
+  final Duration? executionTimeout;
+
+  /// Install sendMessage, console and setTimeout during initialization.
+  /// When disabled, no automatic event port notifications are queued.
+  final bool enableDefaultBindings;
+
+  /// Allow the native bridge to call [moduleHandler] for imports.
+  final bool enableModuleLoader;
+
+  /// Forward unhandled rejections to Dart for handling or logging.
+  final bool enablePromiseRejectionTracker;
+
+  /// Whether this bridge provides the native hooks needed for all controls.
+  static bool get supportsRuntimeControls => jsSupportsRuntimeControls;
+
+  /// Heap limit in bytes, applied after native context creation and before
+  /// the first evaluation. It includes allocations made during initialization.
   final int? memoryLimit;
 
   /// Message Port for event loop. Close it to stop dispatching event loop.
@@ -52,8 +71,26 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     this.timeout,
     this.memoryLimit,
     this.hostPromiseRejectionHandler,
+    this.executionTimeout,
+    this.enableDefaultBindings = true,
+    this.enableModuleLoader = true,
+    this.enablePromiseRejectionTracker = true,
   }) {
-    this.init();
+    try {
+      if (executionTimeout != null && executionTimeout! <= Duration.zero) {
+        throw ArgumentError.value(executionTimeout, 'executionTimeout');
+      }
+      if ((executionTimeout != null ||
+              !enableModuleLoader ||
+              !enablePromiseRejectionTracker) &&
+          !supportsRuntimeControls) {
+        throw UnsupportedError('QuickJS runtime controls are unavailable');
+      }
+      if (enableDefaultBindings) init();
+    } catch (_) {
+      dispose();
+      rethrow;
+    }
   }
 
   _ensureEngine() {
@@ -124,52 +161,73 @@ class QuickJsRuntime2 extends JavascriptRuntime {
         }
         return err;
       }
-    }, timeout ?? 0, port);
-    final stackSize = this.stackSize;
-    if (stackSize > 0) jsSetMaxStackSize(rt, stackSize);
-    final memoryLimit = this.memoryLimit ?? 0;
-    if (memoryLimit > 0) jsSetMemoryLimit(rt, memoryLimit);
-    _rt = rt;
-    _ctx = jsNewContext(rt);
+    }, timeout ?? 0, enableDefaultBindings ? port : null);
+    try {
+      if (stackSize > 0) jsSetMaxStackSize(rt, stackSize);
+      jsConfigureRuntime(rt,
+          executionTimeout: executionTimeout,
+          enableModuleLoader: enableModuleLoader,
+          enablePromiseRejectionTracker: enablePromiseRejectionTracker);
+      // Native intrinsic initialization needs to finish even for small limits.
+      _ctx = jsNewContext(rt);
+      final limit = memoryLimit ?? 0;
+      if (limit > 0) jsSetMemoryLimit(rt, limit);
+      _rt = rt;
+    } catch (_) {
+      jsFreeRuntime(rt, context: _ctx);
+      _ctx = null;
+      rethrow;
+    }
   }
 
-  /// Free Runtime and Context which can be recreate when evaluate again.
+  /// Release the engine and cancel pending work. Evaluation can recreate it.
   close() {
+    JavascriptRuntime.cancelPendingTimers(this);
     final rt = _rt;
     final ctx = _ctx;
     _rt = null;
     _ctx = null;
-    if (ctx != null) jsFreeContext(ctx);
     if (rt == null) return;
-    _executePendingJob();
     try {
       for (final obj in localContext.values) {
         JSRef.freeRecursive(obj);
       }
-      jsFreeRuntime(rt);
+      localContext.clear();
+      jsFreeRuntime(rt, context: ctx);
     } on String catch (e) {
       throw JSError(e);
     }
   }
 
-  void _executePendingJob() {
+  /// Run one queued job. Returns false when there was no work.
+  /// Set [includeErrorDetails] to false to discard a failed job's exception
+  /// without reading its properties or copying it to Dart.
+  bool executePendingJobOnce({bool includeErrorDetails = true}) {
     final rt = _rt;
     final ctx = _ctx;
-    if (rt == null || ctx == null) return;
-    while (true) {
-      int err = jsExecutePendingJob(rt);
-      if (err <= 0) {
-        if (err < 0) print(_parseJSException(ctx));
-        break;
+    if (rt == null || ctx == null) return false;
+    return jsWithExecutionBudget(rt, () {
+      final result = jsExecutePendingJob(rt);
+      if (result < 0) {
+        if (includeErrorDetails) throw JSError(_parseJSException(ctx));
+        jsFreeValue(ctx, jsGetException(ctx));
+        throw JSError('QuickJS job failed');
       }
+      return result > 0;
+    });
+  }
+
+  void _executePendingJob() {
+    try {
+      while (executePendingJobOnce()) {}
+    } on JSError catch (error) {
+      print(error);
     }
   }
 
   /// Dispatch JavaScript Event loop.
   Future<void> dispatch() async {
-    //await for (final _ in port) {
     _executePendingJob();
-    //}
   }
 
   @override
@@ -185,6 +243,11 @@ class QuickJsRuntime2 extends JavascriptRuntime {
     String? sourceUrl,
   }) {
     _ensureEngine();
+    return jsWithExecutionBudget(
+        _rt!, () => _evaluate(command, name, evalFlags));
+  }
+
+  JsEvalResult _evaluate(String command, String? name, int? evalFlags) {
     final ctx = _ctx!;
     final jsval = jsEval(
       ctx,
@@ -216,6 +279,8 @@ class QuickJsRuntime2 extends JavascriptRuntime {
   @override
   void dispose() {
     try {
+      JavascriptRuntime.channelFunctionsRegistered
+          .remove(getEngineInstanceId());
       port.close(); // stop dispatch loop
       close(); // close engine
     } on JSError catch (e) {
@@ -230,7 +295,7 @@ class QuickJsRuntime2 extends JavascriptRuntime {
 
   @override
   int executePendingJob() {
-    this.dispatch();
+    _executePendingJob();
     return 0;
   }
 
