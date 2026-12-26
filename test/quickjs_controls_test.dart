@@ -88,6 +88,30 @@ void main() {
     expect(runtime.executePendingJobOnce(), isFalse);
   });
 
+  test('a failed job can discard the thrown object without reading it', () {
+    final runtime = QuickJsRuntime2(
+      enableDefaultBindings: false,
+      enablePromiseRejectionTracker: false,
+    );
+    addTearDown(runtime.dispose);
+    final setup = runtime.evaluate('''
+      let reads = 0;
+      const failure = { get value() { return ++reads; } };
+      const task = Promise.resolve();
+      task.constructor = {
+        [Symbol.species]: function(executor) {
+          executor(() => { throw failure; }, () => {});
+        }
+      };
+      void task.then(() => 1);
+    ''');
+    expect(setup.isError, isFalse);
+    expect(() => runtime.executePendingJobOnce(includeErrorDetails: false),
+        throwsA(isA<JSError>()));
+    expect(runtime.evaluate('reads').rawResult, 0);
+    expect(runtime.executePendingJobOnce(), isFalse);
+  });
+
   testWidgets('dispose cancels scheduled JS timers', (tester) async {
     final before = runtimeOpaques.keys.toList();
     final runtime = QuickJsRuntime2();

@@ -200,13 +200,19 @@ class QuickJsRuntime2 extends JavascriptRuntime {
   }
 
   /// Run one queued job. Returns false when there was no work.
-  bool executePendingJobOnce() {
+  /// Set [includeErrorDetails] to false to discard a failed job's exception
+  /// without reading its properties or copying it to Dart.
+  bool executePendingJobOnce({bool includeErrorDetails = true}) {
     final rt = _rt;
     final ctx = _ctx;
     if (rt == null || ctx == null) return false;
     return jsWithExecutionBudget(rt, () {
       final result = jsExecutePendingJob(rt);
-      if (result < 0) throw JSError(_parseJSException(ctx));
+      if (result < 0) {
+        if (includeErrorDetails) throw JSError(_parseJSException(ctx));
+        jsFreeValue(ctx, jsGetException(ctx));
+        throw JSError('QuickJS job failed');
+      }
       return result > 0;
     });
   }

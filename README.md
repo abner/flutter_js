@@ -329,7 +329,7 @@ int calculate() {
 
 - `executionTimeout` is a cumulative budget for synchronous execution in one engine. Evaluation, function calls and pending jobs share it. Idle time between calls is excluded. Exhaustion throws `TimeoutException`. Use a fresh engine for a new budget.
 - `memoryLimit` limits QuickJS heap allocations in bytes. It applies after context creation and before the first evaluation. The engine counts existing allocations toward the limit.
-- Setting `enableDefaultBindings` to false omits `sendMessage`, `console`, `setTimeout` and port notifications. Use `executePendingJobOnce()` to run one queued job. It returns false for an empty queue. Use `handlePromise()` to await a returned Promise.
+- Setting `enableDefaultBindings` to false omits `sendMessage`, `console`, `setTimeout` and port notifications. Use `executePendingJobOnce()` to run one queued job. It returns false for an empty queue. Use `executePendingJobOnce(includeErrorDetails: false)` to discard a thrown value without inspecting its properties and receive a generic `JSError`. Use `handlePromise()` to await a returned Promise.
 - Setting `enableModuleLoader` or `enablePromiseRejectionTracker` to false disables the corresponding native callback. These controls require a compatible bridge. A missing native hook causes an error instead of silently dropping the requested limit.
 
 QuickJS runs in the application process. Interrupts are cooperative and cannot preempt a blocking Dart callback. The heap limit does not cover Dart allocations, including conversion of large JavaScript objects. Bound the data you exchange with scripts and expose only the callbacks you intend to support.
